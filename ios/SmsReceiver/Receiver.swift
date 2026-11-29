@@ -22,8 +22,11 @@ final class Receiver: ObservableObject {
     @Published var activeHost: String?
 
     private var task: Task<Void, Never>?
-    private let interval: UInt64 = 3_000_000_000
+    private let interval: UInt64 = 30_000_000_000
     private var failures = 0
+    /// Bildirim gonderilmis SMS id'leri. Ilk basarili sorguda mevcut mesajlar bildirilmez.
+    private var notifiedIds = Set<Int64>()
+    private var seeded = false
 
     /// `host` bos ise otomatik bulunur; dolu ise sabit IP kullanilir.
     func start(host: String, passphrase: String) {
@@ -66,6 +69,19 @@ final class Receiver: ObservableObject {
         }
     }
 
+    private func notifyNew(_ list: [Sms]) {
+        if !seeded {
+            // Ilk sorguda gelen eski mesajlar icin bildirim atma.
+            notifiedIds = Set(list.map(\.id))
+            seeded = true
+            return
+        }
+        for sms in list where !notifiedIds.contains(sms.id) {
+            notifiedIds.insert(sms.id)
+            Notifier.notify(sms)
+        }
+    }
+
     private func fetch(host: String, key: SymmetricKey, pinned: Bool) async {
         guard let url = URL(string: "http://\(host):\(Discovery.port)/messages") else {
             status = "Geçersiz adres"
@@ -78,6 +94,7 @@ final class Receiver: ObservableObject {
             let plain = try Crypto.decrypt(String(decoding: data, as: UTF8.self), key: key)
             let payload = try JSONDecoder().decode(Payload.self, from: plain)
             messages = payload.messages.sorted { $0.id > $1.id }
+            notifyNew(messages)
             failures = 0
             status = "\(host) • güncellendi " + Date().formatted(date: .omitted, time: .standard)
         } catch is CryptoKitError {

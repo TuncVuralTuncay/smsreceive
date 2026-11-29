@@ -1,0 +1,19 @@
+# Derleme çıktıları
+ios/build/
+ios/Payload/
+ios/*.ipa
+ios/SmsReceiver.xcodeproj/
+android/build/
+android/app/build/
+android/.gradle/
+android/local.properties
+
+# IDE ve sistem dosyaları
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Yerel token / gizli dosyalar
+.token
+*.env

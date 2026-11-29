@@ -2,6 +2,10 @@ import SwiftUI
 
 @main
 struct SmsReceiverApp: App {
+    init() {
+        UNUserNotificationCenter.current().delegate = NotificationDelegate.shared
+    }
+
     var body: some Scene {
         WindowGroup { ContentView() }
     }
@@ -40,6 +44,7 @@ struct ContentView: View {
         }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true // ekran kapanmasın, yenileme sürsün
+            Notifier.requestPermission()
             if pass.isEmpty { showSettings = true } else { connect() }
         }
     }
