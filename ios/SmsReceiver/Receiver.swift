@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import CryptoKit
 
 struct Sms: Codable, Identifiable {
@@ -8,105 +9,119 @@ struct Sms: Codable, Identifiable {
     let ts: Int64
 }
 
-struct Payload: Codable {
-    let serverTime: Int64
-    let messages: [Sms]
-}
-
-/// Android sunucusunu (gerekirse otomatik tarayarak) bulur, her 3 saniyede bir sorgular,
-/// yaniti cozer ve listeyi yeniler.
+/// Eslestirme + 15 saniyede bir senkron. Durum ve mesajlar burada tutulur.
 @MainActor
 final class Receiver: ObservableObject {
-    @Published var messages: [Sms] = []
-    @Published var status = "Bağlı değil"
-    @Published var activeHost: String?
+    /// Yoklama araligi (pil icin 15 sn).
+    static let pollSeconds: UInt64 = 15
 
-    private var task: Task<Void, Never>?
-    private let interval: UInt64 = 30_000_000_000
-    private var failures = 0
-    /// Bildirim gonderilmis SMS id'leri. Ilk basarili sorguda mevcut mesajlar bildirilmez.
+    @Published private(set) var messages: [Sms] = []
+    @Published var status = ""
+    @Published private(set) var paired: PairedInfo? = PairingStore.load()
+
+    private var identity: Identity?
+    private var host: String?
+    private var lastId: Int64 = 0
     private var notifiedIds = Set<Int64>()
     private var seeded = false
+    private var loop: Task<Void, Never>?
 
-    /// `host` bos ise otomatik bulunur; dolu ise sabit IP kullanilir.
-    func start(host: String, passphrase: String) {
-        stop()
-        let key = Crypto.deriveKey(passphrase)
-        let manual = host.trimmingCharacters(in: .whitespaces)
-        let pinned = !manual.isEmpty
-        activeHost = pinned ? manual : nil
-        failures = 0
-
-        task = Task { [weak self] in
+    func start() {
+        guard loop == nil else { return }
+        loop = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                if let h = self.activeHost {
-                    await self.fetch(host: h, key: key, pinned: pinned)
-                } else {
-                    await self.discover(key: key)
-                }
-                try? await Task.sleep(nanoseconds: self.interval)
+                await self.tick()
+                try? await Task.sleep(nanoseconds: Receiver.pollSeconds * 1_000_000_000)
             }
         }
     }
 
-    func stop() {
-        task?.cancel()
-        task = nil
-    }
-
-    private func discover(key: SymmetricKey) async {
-        status = "Android aranıyor (ağ taranıyor)…"
-        switch await Discovery.find(key: key) {
-        case .found(let h):
-            activeHost = h
-            failures = 0
-            status = "Android bulundu: \(h)"
-        case .wrongPassphrase(let h):
-            status = "Sunucu bulundu (\(h)) ama parola yanlış"
-        case .notFound:
-            status = "Android bulunamadı. Aynı hotspot'a bağlı mısın? Tekrar deneniyor…"
-        }
-    }
-
-    private func notifyNew(_ list: [Sms]) {
-        if !seeded {
-            // Ilk sorguda gelen eski mesajlar icin bildirim atma.
-            notifiedIds = Set(list.map(\.id))
-            seeded = true
-            return
-        }
-        for sms in list where !notifiedIds.contains(sms.id) {
-            notifiedIds.insert(sms.id)
-            Notifier.notify(sms)
-        }
-    }
-
-    private func fetch(host: String, key: SymmetricKey, pinned: Bool) async {
-        guard let url = URL(string: "http://\(host):\(Discovery.port)/messages") else {
-            status = "Geçersiz adres"
-            return
-        }
-        let req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
+    /// QR'dan okunan belirtecle tek seferlik eslestirme.
+    func pair(_ payload: PairingPayload) async {
+        status = "Eşleştiriliyor…"
         do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-            let plain = try Crypto.decrypt(String(decoding: data, as: UTF8.self), key: key)
-            let payload = try JSONDecoder().decode(Payload.self, from: plain)
-            messages = payload.messages.sorted { $0.id > $1.id }
-            notifyNew(messages)
-            failures = 0
-            status = "\(host) • güncellendi " + Date().formatted(date: .omitted, time: .standard)
-        } catch is CryptoKitError {
-            status = "Çözülemedi: parola yanlış olabilir"
+            let id = try Identity.loadOrCreate()
+            identity = id
+            guard let h = await Discovery.find(expectedFp: payload.fingerprint) else {
+                status = "Android bulunamadı. QR ekranı açık mı, aynı ağda mısın?"
+                return
+            }
+            let info = try await Client.pair(host: h, payload: payload, identity: id)
+            PairingStore.save(info)
+            paired = info
+            host = h
+            resetMessages()
+            status = "Eşleşme tamam"
+        } catch let e as ProtoError {
+            status = e.message
         } catch {
-            failures += 1
-            status = "Bağlantı yok (\(host))"
-            // Otomatik modda 3 ardışık hatadan sonra IP değişmiş olabilir: yeniden tara.
-            if !pinned && failures >= 3 {
-                activeHost = nil
-                failures = 0
+            status = "Eşleştirme başarısız: \(error.localizedDescription)"
+        }
+    }
+
+    /// Eslesmeyi ve kimlik anahtarlarini siler.
+    func unpair() {
+        PairingStore.clear()
+        paired = nil
+        identity = nil
+        host = nil
+        resetMessages()
+        status = "Eşleşme kaldırıldı"
+    }
+
+    private func tick() async {
+        guard let paired else {
+            status = "Eşleşme yok. QR ile eşleştir."
+            return
+        }
+        do {
+            if identity == nil { identity = try Identity.loadOrCreate() }
+            guard let id = identity else { return }
+
+            if host == nil {
+                status = "Android aranıyor…"
+                host = await Discovery.find(expectedFp: paired.fp)
+            }
+            guard let h = host else {
+                status = "Android bulunamadı. Aynı ağda mısın?"
+                return
+            }
+            let incoming = try await Client.sync(host: h, paired: paired, identity: id, since: lastId)
+            apply(incoming)
+            status = "Güncellendi \(Date().formatted(date: .omitted, time: .standard))"
+        } catch let e as ProtoError {
+            status = e.message
+        } catch is CryptoKitError {
+            status = "Şifre çözme hatası. Eşleşmeyi yeniden kur."
+        } catch {
+            // Ag hatasi: IP degismis olabilir, bir sonraki turda yeniden tara
+            host = nil
+            status = "Bağlantı yok, yeniden aranıyor…"
+        }
+    }
+
+    private func apply(_ incoming: [Sms]) {
+        if !seeded {
+            // Ilk senkronda gelen eski mesajlar icin bildirim atma
+            notifiedIds.formUnion(incoming.map(\.id))
+            seeded = true
+        } else {
+            for s in incoming where !notifiedIds.contains(s.id) {
+                notifiedIds.insert(s.id)
+                Notifier.notify(s)
             }
         }
+        var byId = Dictionary(uniqueKeysWithValues: messages.map { ($0.id, $0) })
+        for s in incoming { byId[s.id] = s }
+        messages = byId.values.sorted { $0.id > $1.id }
+        lastId = max(lastId, incoming.map(\.id).max() ?? lastId)
+    }
+
+    private func resetMessages() {
+        messages = []
+        lastId = 0
+        seeded = false
+        notifiedIds = []
     }
 }

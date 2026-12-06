@@ -1,17 +1,9 @@
 import Foundation
-import CryptoKit
 import Darwin
 
-enum DiscoveryResult {
-    case found(String)
-    case wrongPassphrase(String)
-    case notFound
-}
-
-/// Yerel agdaki Android sunucusunu otomatik bulur.
-/// iOS ARP tablosuna / ham sokete erisim vermez; bu yuzden her arayuzun alt agindaki
-/// tum IP'lere 8765 portundan eszamanli istek atilir (isletim sistemi ARP'yi kendisi yapar).
-/// Yaniti AES anahtarimizla cozulebilen cihaz dogru sunucudur.
+/// Yerel agdaki Android sunucusunu bulur.
+/// iOS ARP tablosuna erisim vermez; bu yuzden alt agdaki tum adreslere GET /id atilir.
+/// Donen parmak izi, eslestirilmis (veya QR'dan okunan) cihazin parmak izine esit olan host secilir.
 enum Discovery {
     static let port = 8765
 
@@ -24,53 +16,52 @@ enum Discovery {
         return URLSession(configuration: cfg)
     }()
 
-    private enum Probe { case ours, badKey, none }
+    private struct IdResponse: Decodable { let fp: String }
 
-    static func find(key: SymmetricKey) async -> DiscoveryResult {
+    static func find(expectedFp: String) async -> String? {
         let hosts = candidateHosts()
-        if hosts.isEmpty { return .notFound }
+        if hosts.isEmpty { return nil }
 
-        return await withTaskGroup(of: (String, Probe).self) { group in
+        return await withTaskGroup(of: String?.self) { group -> String? in
             var next = 0
             let initial = min(64, hosts.count)
             while next < initial {
                 let h = hosts[next]; next += 1
-                group.addTask { (h, await probe(h, key)) }
+                group.addTask { () async -> String? in
+                    let ok = await probe(h, expectedFp: expectedFp)
+                    return ok ? h : nil
+                }
             }
-            var badKeyHost: String?
-            while let (host, result) = await group.next() {
-                switch result {
-                case .ours:
+            while let result = await group.next() {
+                if let host = result {
                     group.cancelAll()
-                    return .found(host)
-                case .badKey:
-                    badKeyHost = badKeyHost ?? host
-                case .none:
-                    break
+                    return host
                 }
                 if next < hosts.count {
                     let h = hosts[next]; next += 1
-                    group.addTask { (h, await probe(h, key)) }
+                    group.addTask { () async -> String? in
+                        let ok = await probe(h, expectedFp: expectedFp)
+                        return ok ? h : nil
+                    }
                 }
             }
-            if let b = badKeyHost { return .wrongPassphrase(b) }
-            return .notFound
+            return nil
         }
     }
 
-    private static func probe(_ host: String, _ key: SymmetricKey) async -> Probe {
-        guard let url = URL(string: "http://\(host):\(port)/messages") else { return .none }
+    private static func probe(_ host: String, expectedFp: String) async -> Bool {
+        guard let url = URL(string: "http://\(host):\(port)/id") else { return false }
         let req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1.5)
-        guard let (data, resp) = try? await session.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200 else { return .none }
-        let text = String(decoding: data, as: UTF8.self)
-        return (try? Crypto.decrypt(text, key: key)) != nil ? .ours : .badKey
+        let result: (Data, URLResponse)? = try? await session.data(for: req)
+        guard let (data, resp) = result,
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return false }
+        return (try? JSONDecoder().decode(IdResponse.self, from: data))?.fp == expectedFp
     }
 
     // MARK: - Alt ag hesabi
 
     /// Tum yerel (ozel IP'li, hucresel olmayan) arayuzlerin alt aglarindaki aday adresler.
-    /// .1 (cogu hotspotta ag gecidi = Android) one alinir.
+    /// .1 (cogu hotspotta ag gecidi) once alinir. Genis aglarda sadece kendi /24'u.
     private static func candidateHosts() -> [String] {
         var first: [String] = []
         var rest: [String] = []
@@ -78,7 +69,6 @@ enum Discovery {
 
         for (ip, mask) in localInterfaces() {
             var m = mask
-            // Cok genis aglarda (/22'den buyuk) sadece kendi /24'unu tara.
             if (~m) > 0x3FF { m = 0xFFFF_FF00 }
             let network = ip & m
             let broadcast = network | ~m
@@ -106,7 +96,7 @@ enum Discovery {
             let flags = Int32(ifa.ifa_flags)
             guard flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0 else { continue }
             let name = String(cString: ifa.ifa_name)
-            if name.hasPrefix("pdp_ip") || name.hasPrefix("lo") { continue } // hucresel / loopback
+            if name.hasPrefix("pdp_ip") || name.hasPrefix("lo") { continue }
 
             let ip = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
                 UInt32(bigEndian: $0.pointee.sin_addr.s_addr)

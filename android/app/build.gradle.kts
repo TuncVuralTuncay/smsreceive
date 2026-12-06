@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.smsserver"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "2.0"
     }
 
     compileOptions {
@@ -22,4 +22,9 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+}
+
+dependencies {
+    // Eşleştirme QR kodunu üretmek için (sadece QR çizimi, ağ yok)
+    implementation("com.google.zxing:core:3.5.3")
 }

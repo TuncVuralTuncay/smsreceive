@@ -8,9 +8,11 @@ import org.json.JSONObject
 object MessageStore {
     private const val MAX = 100
 
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("sms", Context.MODE_PRIVATE)
+
     @Synchronized
     fun add(ctx: Context, from: String, body: String) {
-        val p = ctx.getSharedPreferences("sms", Context.MODE_PRIVATE)
+        val p = prefs(ctx)
         val list = mutableListOf<JSONObject>()
         val arr = JSONArray(p.getString("msgs", "[]"))
         for (i in 0 until arr.length()) list.add(arr.getJSONObject(i))
@@ -30,9 +32,15 @@ object MessageStore {
             .apply()
     }
 
+    /** Yalnizca id'si sinceId'den buyuk olan mesajlar (kucuk yanitlar icin). */
     @Synchronized
-    fun all(ctx: Context): JSONArray {
-        val p = ctx.getSharedPreferences("sms", Context.MODE_PRIVATE)
-        return JSONArray(p.getString("msgs", "[]"))
+    fun since(ctx: Context, sinceId: Long): JSONArray {
+        val arr = JSONArray(prefs(ctx).getString("msgs", "[]"))
+        val out = JSONArray()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            if (o.getLong("id") > sinceId) out.put(o)
+        }
+        return out
     }
 }

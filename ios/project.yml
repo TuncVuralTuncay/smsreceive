@@ -17,6 +17,7 @@ targets:
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         NSLocalNetworkUsageDescription: Android sunucusundan SMS almak için yerel ağ erişimi gerekir.
+        NSCameraUsageDescription: Android'deki eşleştirme QR kodunu okumak için kamera erişimi gerekir.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
     settings:
@@ -24,8 +25,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.smsreceiver
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
-        MARKETING_VERSION: "1.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "2.0"
+        CURRENT_PROJECT_VERSION: "2"
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"
         CODE_SIGN_IDENTITY: ""
