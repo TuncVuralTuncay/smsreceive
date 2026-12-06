@@ -1,5 +1,7 @@
 # SMS Receive – Android sunucu + iPhone alıcı (yerel ağ / hotspot)
 
+## Yurtdışı cihazlar için Android iOS sms köprüsü
+
 ```
 Android: SMS Sunucu                       iPhone: SMS Alıcı
   SMS -> depo                               QR ile TEK SEFER eşleşme
